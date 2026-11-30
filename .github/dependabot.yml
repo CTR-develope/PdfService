@@ -1,0 +1,86 @@
+
+version: 2
+
+updates:
+
+  # ═══════════════════════════════════════════════════════════
+  # Python Dependencies
+  # ═══════════════════════════════════════════════════════════
+
+  - package-ecosystem: "pip"
+    directory: "/"
+
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "UTC"
+
+    open-pull-requests-limit: 10
+
+    reviewers:
+      - "markl"
+
+    assignees:
+      - "markl"
+
+    labels:
+      - "dependencies"
+      - "python"
+      - "pdf-service"
+
+    commit-message:
+      prefix: "deps(python)"
+
+  # ═══════════════════════════════════════════════════════════
+  # Docker Dependencies
+  # ═══════════════════════════════════════════════════════════
+
+  - package-ecosystem: "docker"
+    directory: "/"
+
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "UTC"
+
+    reviewers:
+      - "markl"
+
+    assignees:
+      - "markl"
+
+    labels:
+      - "dependencies"
+      - "docker"
+      - "pdf-service"
+
+    commit-message:
+      prefix: "deps(docker)"
+
+  # ═══════════════════════════════════════════════════════════
+  # GitHub Actions
+  # ═══════════════════════════════════════════════════════════
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "UTC"
+
+    reviewers:
+      - "markl"
+
+    assignees:
+      - "markl"
+
+    labels:
+      - "ci"
+      - "dependencies"
+
+    commit-message:
+      prefix: "ci"
