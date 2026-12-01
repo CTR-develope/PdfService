@@ -1,0 +1,78 @@
+name: Deploy PDF Service to Hugging Face
+
+on:
+  workflow_run:
+    workflows:
+      - "PDF Service CI"
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-huggingface
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Hugging Face Space
+    runs-on: ubuntu-latest
+
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main'
+
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Validate required files
+        run: |
+          test -f app.py
+          test -f Dockerfile
+          test -f requirements.txt
+          test -f README.md
+
+      - name: Install Git LFS
+        run: |
+          git lfs install
+
+      - name: Clone Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          git clone \
+            "https://user:${HF_TOKEN}@huggingface.co/spaces/MGZON/Veltrix" \
+            hf-space
+
+      - name: Sync PDF Service files
+        run: |
+          cp app.py hf-space/app.py
+          cp Dockerfile hf-space/Dockerfile
+          cp requirements.txt hf-space/requirements.txt
+          cp README.md hf-space/README.md
+
+      - name: Commit and push to Hugging Face
+        working-directory: hf-space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          git config user.name "Harbook GitHub Actions"
+          git config user.email "actions@github.com"
+
+          git add app.py Dockerfile requirements.txt README.md
+
+          if git diff --cached --quiet; then
+            echo "No changes to deploy."
+            exit 0
+          fi
+
+          git commit -m "Deploy from Harbook/PdfService"
+
+          git -c "http.extraheader=AUTHORIZATION: Bearer ${HF_TOKEN}" \
+            push origin HEAD:main
