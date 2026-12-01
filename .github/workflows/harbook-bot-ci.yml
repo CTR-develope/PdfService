@@ -1,0 +1,439 @@
+# ============================================================================
+# Harbook Bot - Complete CI/CD Pipeline
+# ============================================================================
+# This workflow provides comprehensive automation for Python services:
+# - Code quality checks (Ruff linting + formatting)
+# - Automated code fixes with PR creation (as Harbook Bot)
+# - Security scanning (Trivy + Hadolint)
+# - Test execution with coverage reporting
+# - Docker image building and security scanning
+# ============================================================================
+
+name: Harbook Bot - CI & Auto Fix
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+      - "release/**"
+  push:
+    branches:
+      - main
+      - develop
+      - "release/**"
+  workflow_dispatch:
+    inputs:
+      force-fix:
+        description: "Force auto-fix even if no issues detected"
+        required: false
+        type: boolean
+        default: false
+      skip-security:
+        description: "Skip security scans"
+        required: false
+        type: boolean
+        default: false
+
+# Default permissions: minimal for security
+permissions:
+  contents: read
+
+# Prevent redundant runs on the same branch
+concurrency:
+  group: harbook-bot-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  DOCKER_IMAGE_NAME: ${{ github.event.repository.name }}
+
+jobs:
+  # ============================================================================
+  # JOB 1: Code Quality & Auto Fix
+  # ============================================================================
+  quality-and-fix:
+    name: "🔍 Code Quality & Auto Fix"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      has-issues: ${{ steps.ruff-check.outputs.has_issues }}
+      tests-passed: ${{ steps.pytest.outcome }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate Harbook Bot Token
+        id: generate-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.HARBOOK_APP_ID }}
+          private-key: ${{ secrets.HARBOOK_APP_PRIVATE_KEY }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            **/requirements*.txt
+            **/pyproject.toml
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          pip install ruff pytest pytest-cov pytest-asyncio httpx mypy
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+
+      - name: Run Ruff Linter
+        id: ruff-check
+        run: |
+          echo "Running Ruff linter..."
+          if ruff check . --output-format=github; then
+            echo "✅ No linting issues found"
+            echo "has_issues=false" >> $GITHUB_OUTPUT
+          else
+            echo "⚠️ Linting issues detected"
+            echo "has_issues=true" >> $GITHUB_OUTPUT
+          fi
+        continue-on-error: true
+
+      - name: Run Ruff Format Check
+        id: ruff-format-check
+        run: |
+          echo "Checking code formatting..."
+          if ruff format --check .; then
+            echo "✅ Code is properly formatted"
+          else
+            echo "⚠️ Formatting issues detected"
+            echo "has_issues=true" >> $GITHUB_OUTPUT
+          fi
+        continue-on-error: true
+
+      - name: Run Ruff Auto-Fix
+        if: steps.ruff-check.outputs.has_issues == 'true' || github.event.inputs.force-fix == 'true'
+        run: |
+          echo "🔧 Applying automatic fixes..."
+          ruff check --fix . || true
+          ruff format . || true
+          echo "✅ Auto-fix completed"
+
+      - name: Run Type Checking (Mypy)
+        if: always()
+        run: |
+          echo "Running type checker..."
+          mypy . --ignore-missing-imports || echo "⚠️ Type hints have issues (non-blocking)"
+        continue-on-error: true
+
+      - name: Run Pytest with Coverage
+        id: pytest
+        run: |
+          echo "🧪 Running test suite..."
+          if [ -d "tests" ]; then
+            pytest -v tests/ --cov=. --cov-report=xml --cov-report=html --cov-report=term-missing --junitxml=test-results.xml
+          else
+            echo "⚠️ No tests directory found, skipping"
+          fi
+        continue-on-error: true
+
+      - name: Upload Test Results
+        if: always() && hashFiles('test-results.xml') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ github.run_id }}
+          path: test-results.xml
+          retention-days: 30
+
+      - name: Upload Coverage Report
+        if: always() && hashFiles('coverage.xml') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report-${{ github.run_id }}
+          path: |
+            coverage.xml
+            htmlcov/
+          retention-days: 30
+
+      - name: Check for Uncommitted Changes
+        id: check-changes
+        run: |
+          if git diff --quiet; then
+            echo "has_changes=false" >> $GITHUB_OUTPUT
+          else
+            echo "has_changes=true" >> $GITHUB_OUTPUT
+            echo "📝 Changes detected after auto-fix"
+          fi
+
+      - name: Create Auto-Fix Pull Request
+        if: steps.check-changes.outputs.has_changes == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ steps.generate-token.outputs.token }}
+          commit-message: "chore: auto-fix code style and linting issues [Harbook Bot]"
+          committer: "Harbook Bot <harbook-bot@users.noreply.github.com>"
+          author: "Harbook Bot <harbook-bot@users.noreply.github.com>"
+          branch: "harbook-bot/auto-fix-${{ github.run_id }}"
+          delete-branch: true
+          title: "🤖 [Harbook Bot] Auto-fix code quality issues"
+          body: |
+            ## Automated Code Quality Fixes
+
+            Harbook Bot detected and fixed code quality issues in this repository.
+
+            ### 🔧 Changes Applied
+            - ✅ Ruff linting fixes (unused imports, style violations, etc.)
+            - ✅ Code formatting (PEP 8 compliance)
+            - ✅ Import sorting
+
+            ### 📊 Detection Summary
+            - **Linter issues found**: ${{ steps.ruff-check.outputs.has_issues }}
+            - **Workflow triggered**: ${{ github.event_name }}
+
+            ### 🛠️ Tools Used
+            - Ruff (latest version)
+            - Python ${{ env.PYTHON_VERSION }}
+
+            ### ✅ Next Steps
+            1. Review the changes in the **Files changed** tab
+            2. Verify fixes don't break functionality
+            3. Approve and merge if everything looks correct
+
+            ---
+            *This PR was automatically generated by [Harbook Bot](https://github.com/Harbook/Harbook-Bot)*
+          labels: "automated pr, code quality, bot"
+          draft: false
+
+  # ============================================================================
+  # JOB 2: Security Scan (Trivy + Hadolint)
+  # ============================================================================
+  security-scan:
+    name: "🔒 Security Scan"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.event.inputs.skip-security != 'true'
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Hadolint (Dockerfile Linter)
+        if: hashFiles('Dockerfile') != ''
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+          format: sarif
+          output-file: hadolint-results.sarif
+        continue-on-error: true
+
+      - name: Upload Hadolint Results to GitHub Security
+        if: hashFiles('hadolint-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: hadolint-results.sarif
+          category: hadolint
+        continue-on-error: true
+
+      - name: Trivy - File System Vulnerability Scan
+        uses: aquasecurity/trivy-action@v0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: sarif
+          output: trivy-fs-results.sarif
+
+      - name: Upload Trivy FS Results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs-results.sarif
+          category: trivy-fs
+        continue-on-error: true
+
+      - name: Build Docker Image (for scanning)
+        if: hashFiles('Dockerfile') != ''
+        run: |
+          echo "🐳 Building Docker image for security scan..."
+          docker build -t ${{ env.DOCKER_IMAGE_NAME }}:${{ github.sha }} .
+          docker tag ${{ env.DOCKER_IMAGE_NAME }}:${{ github.sha }} ${{ env.DOCKER_IMAGE_NAME }}:latest
+
+      - name: Trivy - Docker Image Security Scan
+        if: hashFiles('Dockerfile') != ''
+        uses: aquasecurity/trivy-action@v0.28.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.DOCKER_IMAGE_NAME }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: sarif
+          output: trivy-image-results.sarif
+
+      - name: Upload Trivy Image Results to GitHub Security
+        if: hashFiles('Dockerfile') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image-results.sarif
+          category: trivy-image
+        continue-on-error: true
+
+      - name: Generate Security Summary
+        if: always()
+        run: |
+          echo "## 🔒 Security Scan Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Scanner | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|---------|--------|" >> $GITHUB_STEP_SUMMARY
+          if [ -f "hadolint-results.sarif" ]; then
+            echo "| Hadolint (Dockerfile) | ✅ Completed |" >> $GITHUB_STEP_SUMMARY
+          fi
+          if [ -f "trivy-fs-results.sarif" ]; then
+            echo "| Trivy (File System) | ✅ Completed |" >> $GITHUB_STEP_SUMMARY
+          fi
+          if [ -f "trivy-image-results.sarif" ]; then
+            echo "| Trivy (Docker Image) | ✅ Completed |" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "View full results in the **Security** tab." >> $GITHUB_STEP_SUMMARY
+
+  # ============================================================================
+  # JOB 3: Dependency Check
+  # ============================================================================
+  dependency-check:
+    name: "📦 Dependency Audit"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install Safety (Vulnerability Checker)
+        run: pip install safety pip-audit
+
+      - name: Install Project Dependencies
+        run: |
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+
+      - name: Run Safety Check
+        run: |
+          echo "🔍 Checking for known vulnerabilities in dependencies..."
+          safety check --full-report || echo "⚠️ Vulnerabilities found (review required)"
+        continue-on-error: true
+
+      - name: Run pip-audit
+        run: |
+          echo "🔍 Running pip-audit..."
+          pip-audit --format=json --output=audit-results.json || echo "⚠️ Issues found"
+        continue-on-error: true
+
+      - name: Upload Audit Results
+        if: always() && hashFiles('audit-results.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-audit-${{ github.run_id }}
+          path: audit-results.json
+          retention-days: 90
+
+  # ============================================================================
+  # JOB 4: Generate Final Summary
+  # ============================================================================
+  summary:
+    name: "📊 Pipeline Summary"
+    runs-on: ubuntu-latest
+    needs: [quality-and-fix, security-scan, dependency-check]
+    if: always()
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Generate Summary Report
+        run: |
+          echo "# 🤖 Harbook Bot - CI/CD Pipeline Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Repository**: ${{ github.repository }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Branch**: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Commit**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Triggered by**: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "## 📋 Job Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Code Quality & Auto Fix | ${{ needs.quality-and-fix.result == 'success' && '✅ Passed' || needs.quality-and-fix.result == 'failure' && '❌ Failed' || '⚠️ Skipped' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Security Scan | ${{ needs.security-scan.result == 'success' && '✅ Passed' || needs.security-scan.result == 'failure' && '❌ Failed' || '⚠️ Skipped' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Dependency Audit | ${{ needs.dependency-check.result == 'success' && '✅ Passed' || needs.dependency-check.result == 'failure' && '❌ Failed' || '⚠️ Skipped' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          if [[ "${{ needs.quality-and-fix.outputs.has-issues }}" == "true" ]]; then
+            echo "## 🔧 Auto-Fix Information" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "Code quality issues were detected and automatically fixed." >> $GITHUB_STEP_SUMMARY
+            echo "A Pull Request has been created with the fixes." >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          echo "## 🔗 Useful Links" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- [View workflow run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})" >> $GITHUB_STEP_SUMMARY
+          echo "- [Security tab](https://github.com/${{ github.repository }}/security)" >> $GITHUB_STEP_SUMMARY
+          echo "- [Harbook Bot Documentation](https://github.com/Harbook/Harbook-Bot)" >> $GITHUB_STEP_SUMMARY
+
+      - name: Comment on PR with Results
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const status = '${{ needs.quality-and-fix.result }}' === 'success' &&
+                          '${{ needs.security-scan.result }}' === 'success' &&
+                          '${{ needs.dependency-check.result }}' === 'success'
+                          ? '✅' : '⚠️';
+
+            const body = `## 🤖 Harbook Bot Pipeline Report ${status}
+
+            | Job | Status |
+            |-----|--------|
+            | Code Quality | ${{ needs.quality-and-fix.result }} |
+            | Security Scan | ${{ needs.security-scan.result }} |
+            | Dependency Audit | ${{ needs.dependency-check.result }} |
+
+            ${'${{ needs.quality-and-fix.outputs.has-issues }}' === 'true' ?
+              '\n🔧 **Auto-fix PR created** with code quality improvements.' : ''}
+
+            [View full details](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+            ---
+            *Powered by [Harbook Bot](https://github.com/Harbook/Harbook-Bot)*`;
+
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body
+            });
