@@ -1,3 +1,10 @@
+# ============================================================================
+# CodeQL Security Analysis
+# ============================================================================
+# Advanced security scanning using GitHub's CodeQL engine
+# Detects vulnerabilities and coding errors through semantic analysis
+# ============================================================================
+
 name: "CodeQL Security Analysis"
 
 on:
@@ -6,7 +13,7 @@ on:
   pull_request:
     branches: [ "main" ]
   schedule:
-    - cron: '44 13 * * 5'
+    - cron: '44 13 * * 5'  # Weekly on Thursday at 1:44 PM UTC
 
 jobs:
   analyze:
@@ -25,7 +32,11 @@ jobs:
         include:
         - language: python
           build-mode: none
-
+        # Add other languages as needed:
+        # - language: javascript-typescript
+        #   build-mode: none
+        # - language: java-kotlin
+        #   build-mode: manual
 
     steps:
     - name: Checkout repository
